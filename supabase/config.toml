@@ -1,0 +1,9 @@
+project_id = "pzwuarejywtnkyereufc"
+
+[functions.api]
+verify_jwt = true
+
+# Flutterwave cannot send a Supabase JWT. The function authenticates the call itself (verif-hash header) and then
+# re-verifies the payment with Flutterwave's API before any money state changes.
+[functions.payment-webhook]
+verify_jwt = false
