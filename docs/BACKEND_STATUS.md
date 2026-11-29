@@ -1,44 +1,80 @@
-# Saage backend: status and plan
+# Saage backend: status, deployment and API
 
-Legend: **Written** = in this repo, not run. **Tested** = run against a real Supabase project with passing tests. **Deployed** = live. Right now nothing is Tested or Deployed, because this work was done through GitHub only, without Supabase access or a shell.
+Branch: `backend/phase-1-security-foundation`. Project: `pzwuarejywtnkyereufc` (free trade zone).
 
-## What already existed (migration 0001, a draft)
-Buyer-owned agents, chat, fee proposals, transactions, assignments, private locations with `visible_locations()`, wallets, escrow accounts, append-only ledger, idempotent `fund_escrow` / `release_escrow` / `release_agent_fee` / `refund_escrow`, disputes that only place a hold, reviews, notifications. The frontend (`src/lib/api.ts`) already calls a REST backend that does not exist yet (`VITE_API_URL` unset).
+**Honest status: everything below is WRITTEN. Nothing is TESTED or DEPLOYED.** My Supabase tools could list projects and Edge Functions (none exist yet) but every SQL call failed with `password authentication failed for user "postgres"`, so I could not inspect your live tables, apply migrations, or run the tests. Fix: Supabase dashboard > Project Settings > Database > reset the database password, then reconnect the Supabase connector. After that I can run `supabase/preflight.sql`, apply the migrations to a branch database, and run `supabase/tests/flow.sql`.
 
-## Problems found in 0001 (fixed or flagged)
-| # | Problem | Status |
-|---|---|---|
-| 1 | `profiles` had no RLS: any user could set their own role to admin | Fixed in 0002 (written) |
-| 2 | `is_admin()` trusted `profiles.role`; no admin permission levels | Fixed in 0002: `admin_users`, `has_permission()` |
-| 3 | No currency on any money column | Added `currency` columns in 0002 |
-| 4 | `post_ledger` / `credit_wallet` callable by clients | Revoked in 0002 |
-| 5 | Fee proposals had no write path; accepted fees not immutable | `propose_fee`, `respond_fee`, `fee_agreements` in 0002 |
-| 6 | `fund_escrow` takes totals from the transaction row but never compares them to the amount the provider actually collected | **Open.** Needs `payment_intents` (expected amount + currency) checked inside `fund_escrow` |
-| 7 | `wallets.available` is an internal balance that `release_escrow` credits. It is not protected money | **Open, legal.** See below |
-| 8 | Ledger is single-entry, not balanced double-entry | **Open** |
-| 9 | `refund_escrow` checks `is_admin()`, not `finance.refund` | **Open.** Replace the check with `has_permission('finance.refund')` |
-| 10 | `open_dispute` works on any status, and holds the whole transaction including agent fee already earned | **Open** |
-| 11 | Fee agreement is not yet linked into `assignments.agreed_fee` | **Open.** `create_assignment` must read it from `fee_agreements` |
+## What is in the repo
+| Path | What |
+|---|---|
+| `supabase/preflight.sql` | Read-only: lists existing tables, columns, policies, functions, buckets. Run first. |
+| `migrations/0002_security_foundation.sql` | Profile lockdown, signup trigger (matches the frontend's `saage_role` metadata), `companies`, admin roles/permissions/audit log, verification tables and limits, currencies, immutable agent-fee agreements |
+| `migrations/0003_marketplace_flow_payments.sql` | Products and inventory reservation, negotiation and immutable agreements, payments (provider-verified only), assignments, deliveries, location privacy with access log, disputes, refunds, reviews, storage buckets and policies, realtime |
+| `migrations/0004_policy_hardening.sql` | Closes holes in the 0001 draft (see below), revokes direct table writes, grants RPCs to signed-in users only |
+| `functions/api` | One router, small handlers (`routes.ts`). Every route calls a database function with the caller's JWT |
+| `functions/payment-webhook` | Flutterwave webhook: signature check, dedupe, re-verify with Flutterwave, then database |
+| `functions/_shared` | http, clients, validation, Flutterwave adapter, escrow gate, verification adapter |
+| `supabase/tests/flow.sql` | Rolled-back SQL test of the money, security and flow rules |
+| `src/lib/api.ts`, `src/lib/live.ts` | Frontend client and live data layer |
 
-## Escrow: a decision you need to make before real money
-I have not checked Flutterwave's current products or your licensing, and a database ledger is not protected customer funds. Until you confirm in writing with Flutterwave (or a licensed escrow partner) that they can hold funds and release them on instruction in each target country, keep `fund_escrow` unreachable from any live payment. Payment collection into an ordinary merchant account is not escrow. Get legal advice on whether holding buyer funds needs a licence in Nigeria and in each country you serve.
+## Problems found in your 0001 draft (fixed in 0002-0004)
+1. `profiles` had no RLS: anyone could make themselves admin.
+2. Buyers had `FOR ALL` on `buyer_agents`: a buyer could force-accept any agent. Buyers had `FOR ALL` on `assignments`: a buyer could set `Approved` and trigger the agent payout. Chat and locations were also writable. Now read-only to clients.
+3. `refund_escrow` could pay the agent twice (after `release_agent_fee` had already paid). Fixed.
+4. `fund_escrow` never compared the amount the provider collected with the total. Now it needs a provider-verified payment for the exact total.
+5. `post_ledger` / `credit_wallet` were callable by clients. Revoked.
+6. Seller could not see the delivery destination when inspection was optional. Fixed in `visible_locations`.
+7. Opening a dispute worked on any status. Now only on funded, incomplete transactions.
 
-## Phase 1 (this branch)
-- `0002_security_foundation.sql`: countries, currencies, exchange rates; profile lockdown and signup trigger (admin cannot be self-selected); admin roles/permissions and append-only audit log; verification tables (no raw NIN/BVN, hashes plus last 4 only); verification limits and `can_transact()`; agent fee negotiation with immutable agreements.
-- Verification limits seeded for NGN are **placeholders** (partial tier: 5M per transaction, 20M per 30 days). Set your real numbers.
+## Escrow: not enabled, on purpose
+Flutterwave checkout collects payments. I did not find or assume a Flutterwave product that holds buyer funds until delivery, and holding funds for a marketplace may need a licence in each country. Funding is blocked by two switches that must both be turned on: `platform_settings.escrow_enabled` (database) and the `ESCROW_PROVIDER_CONFIRMED` secret. The wallets/ledger are an internal accounting record, not protected customer money. Get written confirmation from your provider and legal advice first.
 
-## Next phases
-2. Edge Functions: shared auth, validation and rate-limit helpers; `register-user`, `submit-verification` with a provider adapter (no provider endpoints invented; needs your chosen NIN/BVN/CAC provider); `create-transaction` calling `can_transact`.
-3. Marketplace: products, units, inventory with atomic reservation, RFQs, buyer-seller negotiation and amendments.
-4. Payments: `payment_intents`, webhook with signature check and dedupe, provider adapter (Flutterwave collection only until escrow is confirmed).
-5. Delivery, double confirmation, disputes with partial refunds, reviews, notifications, Realtime.
-6. Storage buckets and policies.
-7. Replace `demo` / `fixtures` data in the frontend with real calls; point `api.ts` at the Edge Functions.
-8. Tests (pgTAP for RLS and money functions, Deno tests for functions) run against a staging project.
+## Deploy (staging first)
+1. Reset the DB password (above). Run `supabase/preflight.sql` and compare with the migrations.
+2. `supabase link --project-ref pzwuarejywtnkyereufc`, then `supabase db push` (or apply 0002, 0003, 0004 in order).
+3. Run `supabase/tests/flow.sql` in the SQL editor. It must end with `ALL TESTS PASSED`. Fix anything that fails before continuing.
+4. Create the first admin in the SQL editor: `insert into admin_users(user_id, admin_role) values ('<auth user id>', 'super_admin');`
+5. Secrets: `supabase secrets set FLW_SECRET_KEY=... FLW_WEBHOOK_HASH=... APP_URL=https://your-app ALLOWED_ORIGINS=https://your-app VERIFICATION_HASH_PEPPER=<long random>`
+6. `supabase functions deploy api` and `supabase functions deploy payment-webhook`.
+7. In Flutterwave set the webhook URL to `https://pzwuarejywtnkyereufc.supabase.co/functions/v1/payment-webhook` and the secret hash to your `FLW_WEBHOOK_HASH`.
+8. Frontend: set `VITE_API_URL=https://pzwuarejywtnkyereufc.supabase.co/functions/v1/api`.
+9. Set real values in `verification_limits` and `platform_settings` (`platform_fee_pct`).
 
-## To apply
-```
-supabase link --project-ref <your-staging-ref>
-supabase db push
-```
-Test on staging first. I could not verify that 0001 has been applied to your project, or what is currently in it.
+## API (all POST unless noted; all need a signed-in user; money actions need an `Idempotency-Key` header)
+| Route | Does |
+|---|---|
+| `/agents/invitations`, `/agents/invitations/:token/accept` | Buyer invites; agent accepts |
+| `/agents/:id/active`, `/remove`, `/chat`, `/fee-proposals` | Manage agent, chat, propose fee |
+| `/fee-proposals/:id/respond` | accept / reject / counter (only the other party). Accept creates an immutable agreement |
+| `/assignments` + `/:id/respond`, `/start`, `/report`, `/decision`, `/delivery-evidence` | Assignment lifecycle. Approving a report releases the agent fee once |
+| `/transactions` + `/:id/respond`, `/cancel`, `/inspection-decision`, `/dispatch`, `/delivery-status`, `/confirm` | Transaction state machine, enforced in SQL |
+| `/transactions/:id/fund`, `/verify-payment` | Hosted checkout (disabled until escrow is enabled) and server-side verification |
+| GET `/transactions/:id/locations` | Only what the caller may see now; logged |
+| `/locations`, `/disputes`, `/reviews` | Save location, open dispute (hold only), review |
+| `/verification/submit` | Stores hashes only; goes to manual review (no KYC provider is connected) |
+| `/account/deactivate`, `/account/delete-request` | Refused while transactions are open |
+| `/admin/...` freeze, unfreeze, investigate, resolve, refund, release, release-agent-fee, verification | Permission checked in the database, every action audited |
+
+Sign-up, login, logout, password reset, email verification and sessions use Supabase Auth directly. Phone verification needs an SMS provider configured in Supabase Auth.
+
+## Frontend wiring
+Done: `api.ts` (all routes), Marketplace and ProductDetail read real products and send a real transaction request when `VITE_API_URL` is set (sample data otherwise). **Not yet wired** (still sample or on-device data): Transactions, Escrow, Agents and chat, Assignments, Trust (notifications, disputes, reviews, locations), Wallet, Admin, Account/Verification, SellerPages (listing create/edit). Each needs its list reads swapped to the views and RLS-protected tables (`buyer_agents`, `agent_stats`, `agent_tasks`, `transactions`, `escrow_accounts`, `notifications`, `disputes`, `reviews`) and its buttons already point at `api.*`. I did not edit those pages because I could not typecheck or run them.
+
+## Checklist against your brief
+| Item | State |
+|---|---|
+| Auth, roles, profiles, admin roles, audit log | Written |
+| Verification tables, hashing, limits, partial tier for small sellers | Written. No KYC provider connected (manual review) |
+| Buyer-owned agents, fee negotiation, assignments, reports | Written |
+| Products, units, inventory reservation | Written |
+| Transaction negotiation, immutable agreement | Written |
+| Locations privacy and access log | Written |
+| Payments: init, verify, webhook, dedupe, idempotency | Written, needs Flutterwave credentials. Escrow disabled |
+| Delivery, double confirmation, release | Written |
+| Disputes, refunds (full), agent fee preserved | Written |
+| Reviews | Written (no responses or reports yet) |
+| Storage buckets and policies, realtime | Written |
+| **Not built** | RFQ tables; buyer-seller messaging beyond terms negotiation; withdrawals and bank payouts; partial refunds; exchange-rate conversion and customs documents (tables for currencies and rates exist); multiple agents' fees on one transaction; agent availability and service-area tables; device/session tables; push notifications; notification preferences; commission reports; standalone (pre-purchase) inspection payment; review responses and reports |
+
+## Tests (`supabase/tests/flow.sql`)
+Covers your tests 3 to 13 and 15 to 24 at database level (role escalation, unverified buyer, seller limits, fee 70,000 to 50,000, funding 5,150,000 split 5,000,000 / 100,000 / 50,000, duplicate payment, stranger access, location privacy, inspection gate, double confirmation, seller net 4,972,500 at 2.5%, no second release, failed delivery dispute, admin refund, agent keeps 50,000). Not covered: provider KYC (1, 2), agent delivery evidence upload (14), Edge Function code, the webhook signature path, and the frontend. Never run.
