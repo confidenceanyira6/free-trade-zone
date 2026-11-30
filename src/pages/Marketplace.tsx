@@ -1,17 +1,17 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Search } from 'lucide-react'
-import { DEMO_PRODUCTS, KIND_CHIPS } from '../lib/demo'
-import { ngn } from '../lib/fees'
+import { KIND_CHIPS } from '../lib/demo'
+import { money, useProducts } from '../lib/live'
 import { Art } from '../components/Art'
 import { PageHeader } from '../components/kit'
-import { btnS, Empty } from '../ui'
+import { btnS, Empty, ErrorMsg } from '../ui'
 
 export default function Marketplace() {
   const [sp] = useSearchParams()
   const [q, setQ] = useState(sp.get('q') ?? '')
   const [kind, setKind] = useState('')
-  const rows = DEMO_PRODUCTS.filter((p) => (!kind || p.kind === kind) && (!q.trim() || p.name.toLowerCase().includes(q.trim().toLowerCase())))
+  const { rows, loading, error, more, loadMore } = useProducts(q, kind)
 
   return (
     <div>
@@ -27,21 +27,26 @@ export default function Marketplace() {
         ))}
       </div>
 
-      {rows.length === 0 ? <Empty text="No products match your search." /> : (
+      <ErrorMsg msg={error} />
+      {loading && rows.length === 0 ? <p className="py-8 text-center text-sm text-muted" role="status">Loading products…</p>
+        : rows.length === 0 ? <Empty text="No products match your search." /> : (
         <ul className="divide-y divide-slate-100">
           {rows.map((p) => (
             <li key={p.id} className="flex gap-3 py-3">
-              <Link to={`/products/${p.id}`} aria-label={p.name}><Art kind={p.kind} className="h-[72px] w-[72px] rounded-lg" /></Link>
+              <Link to={`/products/${p.id}`} aria-label={p.name}>
+                {p.image ? <img src={p.image} alt="" loading="lazy" className="h-[72px] w-[72px] rounded-lg object-cover" /> : <Art kind={p.kind} className="h-[72px] w-[72px] rounded-lg" />}
+              </Link>
               <div className="flex min-w-0 flex-1 flex-col">
                 <Link to={`/products/${p.id}`} className="text-sm font-bold leading-tight">{p.name}</Link>
                 <p className="text-xs text-muted">Bulk: {p.bulk}</p>
-                <p className="text-sm font-extrabold">{ngn(p.price)} <span className="text-xs font-semibold">/ {p.unit}</span></p>
+                <p className="text-sm font-extrabold">{money(p.price, p.currency)} <span className="text-xs font-semibold">/ {p.unit}</span></p>
                 <Link to={`/order/new?p=${p.id}`} className={`${btnS} mt-1 self-end`}>Request Quote</Link>
               </div>
             </li>
           ))}
         </ul>
       )}
+      {more && <button className={`${btnS} mx-auto mt-3 block`} onClick={loadMore} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>}
     </div>
   )
 }
